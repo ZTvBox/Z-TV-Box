@@ -33,6 +33,9 @@ jobs:
         run: |
           if [ ! -d android ]; then npx cap add android; fi
 
+      - name: Gerar ícones do app (ZBox TV)
+        run: npx --yes @capacitor/assets@3 generate --android --iconBackgroundColor '#0f1115' --iconBackgroundColorDark '#0f1115'
+
       - name: Liberar tráfego http (streams http://)
         run: |
           MANIFEST=android/app/src/main/AndroidManifest.xml

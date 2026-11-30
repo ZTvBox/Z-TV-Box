@@ -1,0 +1,2 @@
+{"name":"player-m3u8","version":"1.0.0","scripts":{"serve":"npx http-server www -p 8080","prep":"mkdir -p www && cp -r index.html manifest.webmanifest sw.js icons www/","sync":"npm run prep && npx cap sync android"},
+"dependencies":{"@capacitor/android":"^6.0.0","@capacitor/cli":"^6.0.0","@capacitor/core":"^6.0.0"}}

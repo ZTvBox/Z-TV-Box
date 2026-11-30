@@ -11,26 +11,27 @@
 :root{--bg:#0f1115;--card:#181b22;--tx:#e8eaed;--mut:#8b919c;--ac:#4f8cff}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--tx);font:14px system-ui,sans-serif;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
-header{display:flex;gap:8px;flex-wrap:wrap;padding:10px;background:var(--card)}
+header{display:flex;gap:8px;flex-wrap:wrap;padding:10px;background:var(--card);align-items:center}
+.brand{font-weight:800;font-size:18px}.brand span{color:var(--ac)}
 input,select,button{background:#222733;color:var(--tx);border:1px solid #2d3340;border-radius:8px;padding:8px 10px;font:inherit}
 button{cursor:pointer}button.p{background:var(--ac);border-color:var(--ac)}
-#url{flex:1;min-width:180px}
+#url{flex:1;min-width:150px}
 main{flex:1;display:flex;min-height:0}
-#side{width:440px;display:flex;flex-direction:column;border-right:1px solid #222}
-#tools{display:flex;gap:6px;padding:8px}#tools input{flex:1;min-width:0}
+#side{width:440px;display:flex;flex-direction:column;border-right:1px solid #222;min-height:0}
+#tools{display:flex;gap:6px;padding:8px}
+#q{flex:1;min-width:120px}#grp{max-width:50%}
 #list{flex:1;overflow:auto;padding:0 8px 8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;align-content:start}
 .ch{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 4px;border-radius:10px;cursor:pointer;background:var(--card);text-align:center}
 .ch:hover{background:#222a3a}.ch.on{outline:2px solid var(--ac)}
 .ch img,.ph{width:56px;height:56px;object-fit:contain;background:#fff1;border-radius:8px;flex:none}
 .ph{display:grid;place-items:center;color:var(--mut);font-weight:700;font-size:20px}
 .ch span{width:100%;font-size:12px;line-height:1.2;max-height:2.4em;overflow:hidden;word-break:break-word}
-.brand{align-self:center;font-weight:800;font-size:18px}.brand span{color:var(--ac)}
 #stage{flex:1;display:flex;flex-direction:column;min-width:0;background:#000}
 video{width:100%;flex:1;min-height:0;background:#000}
+video.live::-webkit-media-controls-overlay-play-button{display:none!important}
 #info{padding:8px 12px;background:var(--card);color:var(--mut);min-height:36px}
 #info b{color:var(--tx)}.err{color:#ff7b7b}
-video.live::-webkit-media-controls-overlay-play-button{display:none!important}
-@media(max-width:760px){main{flex-direction:column-reverse}#side{width:100%;height:50%;border:0}#stage{height:50%;flex:none}}
+@media(max-width:760px){main{flex-direction:column-reverse}#side{width:100%;height:55%;border:0}#stage{height:45%;flex:none}}
 </style>
 </head>
 <body>
@@ -51,46 +52,56 @@ video.live::-webkit-media-controls-overlay-play-button{display:none!important}
     <div id="list"></div>
   </section>
   <section id="stage">
-    <video id="v" playsinline controls autoplay playsinline></video>
-    <div id="info">Carregue uma lista para começar.</div>
+    <video id="v" controls autoplay playsinline></video>
+    <div id="info">Carregando lista…</div>
   </section>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.js"></script>
 <script>
+/* ================= CONFIGURAÇÃO ================= */
+const DEFAULT_LISTS=[
+  'https://raw.githubusercontent.com/Ramys/Iptv-Brasil-2026/refs/heads/master/Canais.m3u8'
+];
+const UA='VLC/3.0.20 LibVLC/3.0.20';
+
+/* ================= UTILITÁRIOS ================= */
 const $=s=>document.querySelector(s);
 const v=$('#v'),info=$('#info'),listEl=$('#list');
-let channels=[],hls=null,ts=null,current=-1;
+const NATIVE=!!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform());
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const say=h=>{info.innerHTML=h};
+const LS=(k,val)=>{try{if(val===undefined)return JSON.parse(localStorage.getItem(k));localStorage.setItem(k,JSON.stringify(val))}catch(e){return null}};
 
-/* ---------- Parser M3U ---------- */
+/* ================= LISTAS M3U ================= */
 function parseM3U(text){
-  const out=[],lines=text.replace(/^\uFEFF/,'').split(/\r?\n/);
-  let meta=null;
-  for(const raw of lines){
-    const l=raw.trim(); if(!l) continue;
+  const out=[];let meta=null;
+  for(const raw of text.replace(/^\uFEFF/,'').split(/\r?\n/)){
+    const l=raw.trim();if(!l)continue;
     if(l.startsWith('#EXTINF')){
-      const attrs={};
-      l.replace(/([\w-]+)="([^"]*)"/g,(_,k,val)=>{attrs[k.toLowerCase()]=val});
-      const name=(l.includes(',')?l.slice(l.lastIndexOf(',')+1):'').trim()||attrs['tvg-name']||'Sem nome';
-      meta={name,logo:attrs['tvg-logo']||'',group:attrs['group-title']||'Sem grupo',id:attrs['tvg-id']||''};
-    }else if(!l.startsWith('#')&&/^(https?|rtmp|rtsp):\/\//i.test(l)){
-      out.push({...(meta||{name:l,logo:'',group:'Sem grupo',id:''}),url:l}); meta=null;
+      const a={};l.replace(/([\w-]+)="([^"]*)"/g,(_,k,val)=>{a[k.toLowerCase()]=val});
+      meta={name:(l.includes(',')?l.slice(l.lastIndexOf(',')+1):'').trim()||a['tvg-name']||'Sem nome',
+            logo:a['tvg-logo']||'',group:a['group-title']||'Sem grupo'};
+    }else if(!l.startsWith('#')&&/^(https?):\/\//i.test(l)){
+      out.push({...(meta||{name:l,logo:'',group:'Sem grupo'}),url:l});meta=null;
     }
   }
   return out;
 }
+async function fetchText(u){
+  if(NATIVE&&/^https?:/i.test(u)&&Capacitor.Plugins&&Capacitor.Plugins.CapacitorHttp){
+    const r=await Capacitor.Plugins.CapacitorHttp.get({url:u,headers:{'User-Agent':UA,'Accept':'*/*'},responseType:'text',connectTimeout:20000,readTimeout:40000});
+    if(r.status<200||r.status>=300)throw new Error('HTTP '+r.status);
+    return typeof r.data==='string'?r.data:JSON.stringify(r.data);
+  }
+  const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),40000);
+  try{const r=await fetch(u,{signal:ctl.signal,redirect:'follow'});if(!r.ok)throw new Error('HTTP '+r.status);return await r.text()}
+  finally{clearTimeout(t)}
+}
 
-/* ---------- Listas padrão (EDITE AQUI) ---------- */
-const DEFAULT_LISTS=[
-  // Coloque aqui URLs REAIS de listas (cada uma é um arquivo M3U com vários canais)
-  // ou um arquivo local opcional dentro do app: './listas/lista.m3u8'
-  './listas/lista.m3u8'
-];
-let byList=[],extra=[],curUrl='';
-const LS=(k,val)=>{try{if(val===undefined)return JSON.parse(localStorage.getItem(k));localStorage.setItem(k,JSON.stringify(val))}catch(e){return null}};
-
-function merge(){            // junta todas as listas numa só, sem duplicar URLs
+let channels=[],byList=[],extra=[],curUrl='',loading=false;
+function merge(){
   const seen=new Set(),all=[];
   for(const c of [...byList.flat(),...extra]){if(!c||seen.has(c.url))continue;seen.add(c.url);all.push(c)}
   channels=all;
@@ -99,155 +110,155 @@ function merge(){            // junta todas as listas numa só, sem duplicar URL
   $('#grp').value=groups.includes(cur)?cur:'';
   render();
 }
-const NATIVE=!!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform());
-const UA='VLC/3.0.20 LibVLC/3.0.20';
-async function fetchText(u){
-  if(NATIVE&&/^https?:/i.test(u)&&window.Capacitor.Plugins&&Capacitor.Plugins.CapacitorHttp){
-    // download nativo do Android: sem CORS, segue redirecionamentos, permite User-Agent
-    const r=await Capacitor.Plugins.CapacitorHttp.get({url:u,headers:{'User-Agent':UA,'Accept':'*/*'},responseType:'text',connectTimeout:20000,readTimeout:30000});
-    if(r.status<200||r.status>=300)throw new Error('HTTP '+r.status);
-    return typeof r.data==='string'?r.data:JSON.stringify(r.data);
-  }
-  const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),30000);
-  try{const r=await fetch(u,{signal:ctl.signal,redirect:'follow'});if(!r.ok)throw new Error('HTTP '+r.status);return await r.text()}
-  finally{clearTimeout(t)}
-}
-let loading=false;
 async function loadDefaults(){
   if(loading)return;loading=true;
-  let done=0,fail=0;const errs=[],n=DEFAULT_LISTS.length;
-  const st=()=>{info.innerHTML=`Atualizando listas… ${done+fail}/${n} · <b>${channels.length}</b> canais`};
-  st();
+  const n=DEFAULT_LISTS.length,errs=[];let done=0;
+  say(`Baixando lista… <b>${channels.length}</b> canais em cache`);
   await Promise.all(DEFAULT_LISTS.map(async(u,i)=>{
     try{
       const items=parseM3U(await fetchText(u));
       if(!items.length)throw new Error('lista vazia ou formato inválido');
-      byList[i]=items;done++;merge();LS('zb_cache',byList)
-    }catch(e){fail++;errs.push(u.replace(/^https?:\/\//,'').slice(0,45)+' → '+(e&&e.message||e))}
-    st();
+      byList[i]=items;done++;merge();LS('zb_cache',byList);
+    }catch(e){errs.push(u.replace(/^https?:\/\//,'').slice(0,45)+' → '+(e&&e.message||e))}
   }));
   loading=false;
-  let html=`<b>${channels.length}</b> canais · ${done}/${n} listas atualizadas`;
-  if(fail)html+=` · <span class="err">${fail} falharam</span><br><small class="err">${errs.map(esc).join('<br>')}</small>`;
-  if(!channels.length)html+='<br>Toque em <b>Abrir arquivo</b> e escolha sua lista: ela fica salva no aparelho.';
-  info.innerHTML=html;
+  let h=`<b>${channels.length}</b> canais · ${done}/${n} listas atualizadas`;
+  if(errs.length)h+=` · <span class="err">${errs.length} falharam</span><br><small class="err">${errs.map(esc).join('<br>')}</small>`;
+  if(!channels.length)h+='<br>Toque em <b>Abrir arquivo</b> ou <b>Adicionar URL</b>.';
+  if(!ch)say(h);
 }
 function addExtra(items,label){
   extra=[...extra,...items];LS('zb_extra',extra);merge();
-  info.innerHTML=`<b>${items.length}</b> canais adicionados de ${esc(label)} · total <b>${channels.length}</b>`;
+  say(`<b>${items.length}</b> canais adicionados de ${esc(label)} · total <b>${channels.length}</b>`);
 }
 $('#go').onclick=async()=>{
-  const u=$('#url').value.trim();if(!u)return;
-  info.textContent='Baixando lista…';
+  const u=$('#url').value.trim();if(!u)return;say('Baixando lista…');
   try{addExtra(parseM3U(await fetchText(u)),'URL');$('#url').value=''}
-  catch(e){info.innerHTML='<span class="err">Falha ao baixar ('+esc(e.message)+')</span>'}
+  catch(e){say('<span class="err">Falha ao baixar ('+esc(e.message)+')</span>')}
 };
 $('#pick').onclick=()=>$('#file').click();
 $('#file').onchange=async e=>{const f=e.target.files[0];if(f){addExtra(parseM3U(await f.text()),f.name);e.target.value=''}};
 $('#refresh').onclick=loadDefaults;
 
-/* ---------- Lista de canais ---------- */
-function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+/* ================= GRADE DE CANAIS ================= */
 function render(){
-  const q=$('#q').value.toLowerCase(),g=$('#grp').value;
-  const frag=document.createDocumentFragment();
+  const q=$('#q').value.toLowerCase(),g=$('#grp').value,frag=document.createDocumentFragment();
   channels.forEach((c,i)=>{
-    if(g&&c.group!==g)return; if(q&&!c.name.toLowerCase().includes(q))return;
+    if(g&&c.group!==g)return;if(q&&!c.name.toLowerCase().includes(q))return;
     const d=document.createElement('div');d.className='ch'+(c.url===curUrl?' on':'');d.dataset.i=i;
-    const img=document.createElement('img');img.loading='lazy';img.alt='';img.referrerPolicy='no-referrer';
-    const ph=()=>{const p=document.createElement('div');p.className='ph';p.textContent=c.name[0]||'?';img.replaceWith(p)};
-    if(c.logo){img.src=c.logo;img.onerror=ph}else{d.appendChild(img);ph()}
-    if(c.logo)d.appendChild(img);
-    const s=document.createElement('span');s.textContent=c.name;d.appendChild(s);
-    frag.appendChild(d);
+    const ph=()=>{const p=document.createElement('div');p.className='ph';p.textContent=c.name[0]||'?';return p};
+    if(c.logo){
+      const img=document.createElement('img');img.loading='lazy';img.alt='';img.referrerPolicy='no-referrer';
+      img.onerror=()=>img.replaceWith(ph());img.src=c.logo;d.appendChild(img);
+    }else d.appendChild(ph());
+    const s=document.createElement('span');s.textContent=c.name;d.appendChild(s);frag.appendChild(d);
   });
   listEl.replaceChildren(frag);
 }
 listEl.onclick=e=>{const d=e.target.closest('.ch');if(d)play(+d.dataset.i)};
-$('#q').oninput=render;$('#grp').onchange=render;
+let qt;$('#q').oninput=()=>{clearTimeout(qt);qt=setTimeout(render,150)};$('#grp').onchange=render;
 
-/* ---------- Reprodução ---------- */
-function stop(){
-  if(hls){hls.destroy();hls=null}
-  if(ts){ts.destroy();ts=null}
-  v.removeAttribute('src');v.load();
-}
-function fail(m){info.innerHTML=`<span class="err">${esc(m)}</span>`}
-let curSrc='',modes=[],mi=0,playedOnce=false,busy=false,rcTimer=null,retries=0,okSince=0,lastT=-1,lastMove=0,nowHTML='';
-function pickModes(u){
+/* ================= PLAYER ================= */
+let ch=null,engines=[],ei=0,gen=0,hls=null,ts=null;
+let startTimer=0,rcTimer=0,rcPending=false,retries=0,failedStarts=0;
+let playedOnce=false,userPaused=false,busy=false,lastT=-1,lastMove=0,okSince=0,nowHTML='';
+
+// Android: player nativo do WebView primeiro (sem CORS); mpegts.js/hls.js como reserva.
+// Navegador: mpegts.js/hls.js primeiro.
+function enginesFor(u){
   const p=u.split('?')[0].toLowerCase();
-  if(p.endsWith('.ts')||p.endsWith('.flv'))return['mpegts','native'];
-  if(p.endsWith('.m3u8')||p.includes('/hls'))return NATIVE?['native','hls']:['hls','native'];
-  return['native'];
+  const isTS=/\.(ts|flv)$/.test(p),isHLS=/\.m3u8$/.test(p)||p.includes('/hls');
+  if(NATIVE)return isTS?['native','mpegts']:isHLS?['native','hls']:['native'];
+  return isTS?['mpegts','native']:isHLS?['hls','native']:['native'];
+}
+function teardown(){
+  busy=true;clearTimeout(startTimer);clearTimeout(rcTimer);rcPending=false;
+  if(hls){try{hls.destroy()}catch(e){}hls=null}
+  if(ts){try{ts.destroy()}catch(e){}ts=null}
+  v.removeAttribute('src');v.load();busy=false;
 }
 function play(i){
   const c=channels[i];if(!c)return;
-  current=i;curUrl=c.url;curSrc=c.url;retries=0;clearTimeout(rcTimer);rcTimer=null;
+  ch=c;curUrl=c.url;retries=0;failedStarts=0;userPaused=false;ei=0;engines=enginesFor(c.url);
   document.querySelectorAll('.ch').forEach(x=>x.classList.toggle('on',+x.dataset.i===i));
-  nowHTML=`Reproduzindo: <b>${esc(c.name)}</b> · ${esc(c.group)}`;info.innerHTML=nowHTML;
+  nowHTML=`Reproduzindo: <b>${esc(c.name)}</b> · ${esc(c.group)}`;
   if(!NATIVE&&location.protocol==='https:'&&c.url.startsWith('http:')){
-    stop();curSrc='';return fail('Stream http bloqueado por página https (mixed content). Use http://localhost ou o APK.');
+    teardown();ch=null;return say('<span class="err">Stream http bloqueado por página https. Use o APK ou http://localhost.</span>');
   }
-  modes=pickModes(c.url);mi=0;start();
+  say(`Conectando: <b>${esc(c.name)}</b>…`);begin();
 }
-function start(){
-  busy=true;stop();playedOnce=false;lastT=-1;lastMove=Date.now();
+function begin(){
+  teardown();const my=++gen;playedOnce=false;lastT=-1;lastMove=Date.now();rcPending=false;
   v.classList.add('live');
-  const u=curSrc,m=modes[mi],path=u.split('?')[0].toLowerCase();
+  const u=ch.url,eng=engines[ei],p=u.split('?')[0].toLowerCase();
+  startTimer=setTimeout(()=>{if(my===gen&&!playedOnce)onFail('sem resposta')},12000);
   try{
-    if(m==='mpegts'){
-      if(!(window.mpegts&&mpegts.getFeatureList().mseLivePlayback)){busy=false;return nextMode('mpegts sem suporte')}
+    if(eng==='mpegts'){
+      if(!(window.mpegts&&mpegts.getFeatureList().mseLivePlayback))return onFail('mpegts indisponível');
       ts=mpegts.createPlayer(
-        {type:path.endsWith('.flv')?'flv':'mpegts',isLive:true,cors:true,url:u},
-        {enableWorker:true,enableStashBuffer:true,stashInitialSize:512*1024,   // reserva de 512 KB (em bytes)
-         lazyLoad:false,                      // não pausa o download (servidor derrubaria a conexão)
+        {type:p.endsWith('.flv')?'flv':'mpegts',isLive:true,cors:true,url:u},
+        {enableWorker:true,enableStashBuffer:true,stashInitialSize:512*1024,lazyLoad:false,
          autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:30,autoCleanupMinBackwardDuration:15,
-         liveBufferLatencyChasing:false});    // sem "pular" para o ao vivo: prioriza estabilidade
+         liveBufferLatencyChasing:false});
       ts.attachMediaElement(v);ts.load();
-      ts.on(mpegts.Events.ERROR,(t,d)=>nextMode('erro '+d));
-      ts.on(mpegts.Events.LOADING_COMPLETE,()=>sched('fim do fluxo'));
-      v.play().catch(()=>{});
-    }else if(m==='hls'){
-      if(!(window.Hls&&Hls.isSupported())){busy=false;return nextMode('hls sem suporte')}
+      ts.on(mpegts.Events.ERROR,(t,d)=>{if(my===gen)onFail('erro '+d)});
+      ts.on(mpegts.Events.LOADING_COMPLETE,()=>{if(my===gen&&playedOnce)reconnect('fim do fluxo')});
+    }else if(eng==='hls'){
+      if(!(window.Hls&&Hls.isSupported()))return onFail('hls indisponível');
       hls=new Hls({lowLatencyMode:false});hls.loadSource(u);hls.attachMedia(v);
-      hls.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal)nextMode('HLS '+d.details)});
-      v.play().catch(()=>{});
-    }else{v.src=u;v.play().catch(()=>{})}
-  }catch(e){busy=false;return nextMode(e.message)}
-  busy=false;
+      hls.on(Hls.Events.ERROR,(_,d)=>{if(my===gen&&d.fatal)onFail('HLS '+d.details)});
+    }else v.src=u;
+    v.play().catch(()=>{});
+  }catch(e){onFail(e.message)}
 }
-function nextMode(why){          // falhou: tenta outro motor se ainda não tocou; senão reconecta
-  if(!curSrc)return;
-  if(!playedOnce&&mi+1<modes.length){mi++;start();return}
-  sched(why);
-}
-function sched(why){             // reconecta em 1 s, a menos que o vídeo volte a andar
-  if(!curSrc||rcTimer)return;
-  const t0=v.currentTime;
-  rcTimer=setTimeout(()=>{
-    rcTimer=null;if(!curSrc)return;
-    if(!v.paused&&!v.ended&&v.currentTime>t0+0.2)return;
-    reconnect(why);
-  },1000);
+function onFail(why){                       // não conseguiu começar a tocar
+  if(!ch)return;
+  if(!playedOnce&&ei+1<engines.length){ei++;begin();return}   // tenta o outro motor
+  reconnect(why);
 }
 function reconnect(why){
-  if(++retries>12){fail('Sem sinal estável neste canal. Toque nele de novo ou escolha outro.');return}
-  info.innerHTML=`Reconectando… (${retries}) · <small>${esc(why)}</small>`;
-  start();
+  if(!ch||rcPending)return;
+  clearTimeout(startTimer);rcPending=true;retries++;if(!playedOnce)failedStarts++;
+  if(retries>15){
+    teardown();v.classList.remove('live');
+    return say('<span class="err">Sem sinal neste canal. Ele pode estar fora do ar: tente outra variante (HD/FHD/SD).</span>');
+  }
+  say(`Reconectando… (${retries}) · <small>${esc(why)}</small>`+(failedStarts>=3?'<br><small class="err">Canal não responde. Tente outra variante.</small>':''));
+  rcTimer=setTimeout(()=>{if(!ch)return;if(!playedOnce)ei=(ei+1)%engines.length;begin()},Math.min(1000*retries,5000));
 }
-['stalled','ended'].forEach(ev=>v.addEventListener(ev,()=>{if(curSrc)sched(ev)}));
-v.addEventListener('playing',()=>{playedOnce=true;okSince=lastMove=Date.now();v.classList.add('live');info.innerHTML=nowHTML});
-v.addEventListener('pause',()=>{if(!busy&&!v.ended)v.classList.remove('live')});
-v.onerror=()=>{if(curSrc)nextMode('erro de vídeo')};
-setInterval(()=>{                // vigia: vídeo "congelado" sem evento nenhum
-  if(!curSrc||busy)return;
+function checkSoon(ms){                     // travou? se o tempo não andou, reconecta
+  const t0=v.currentTime,my=gen;
+  setTimeout(()=>{
+    if(my!==gen||!ch||!playedOnce||rcPending)return;
+    if(v.paused&&!v.ended)return;
+    if(v.currentTime<=t0+0.1)reconnect('travou');
+  },ms);
+}
+v.addEventListener('playing',()=>{
+  playedOnce=true;userPaused=false;failedStarts=0;clearTimeout(startTimer);
+  okSince=lastMove=Date.now();v.classList.add('live');say(nowHTML);
+});
+v.addEventListener('ended',()=>{if(ch&&playedOnce)reconnect('fluxo encerrou')});
+v.addEventListener('error',()=>{
+  if(!ch||busy)return;const c=v.error&&v.error.code;onFail('erro de mídia'+(c?' ('+c+')':''));
+});
+v.addEventListener('stalled',()=>checkSoon(4000));
+v.addEventListener('waiting',()=>checkSoon(6000));
+v.addEventListener('pause',()=>{
+  if(busy||v.ended||document.hidden)return;userPaused=true;v.classList.remove('live');
+});
+document.addEventListener('visibilitychange',()=>{          // voltou do segundo plano
+  if(!document.hidden&&ch&&playedOnce&&!userPaused)setTimeout(()=>{if(v.paused||v.ended)reconnect('retomando')},500);
+});
+setInterval(()=>{                           // vigia: imagem congelada sem nenhum evento
+  if(!ch||!playedOnce||rcPending||v.paused)return;
   const now=Date.now();
-  if(!v.paused&&v.currentTime!==lastT){lastT=v.currentTime;lastMove=now}
-  else if(!v.paused&&now-lastMove>7000)sched('congelado');
-  if(playedOnce&&now-okSince>20000&&now-lastMove<3000)retries=0;
+  if(v.currentTime!==lastT){lastT=v.currentTime;lastMove=now}
+  else if(now-lastMove>8000)reconnect('congelado');
+  if(now-okSince>20000&&now-lastMove<3000)retries=0;
 },2000);
 
-/* ---------- Inicialização: carrega cache na hora e atualiza em segundo plano ---------- */
+/* ================= INICIALIZAÇÃO ================= */
 byList=(LS('zb_cache')||[]).slice(0,DEFAULT_LISTS.length);
 while(byList.length<DEFAULT_LISTS.length)byList.push([]);
 extra=LS('zb_extra')||[];

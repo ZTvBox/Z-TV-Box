@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0f1115">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
-<title>Player M3U8</title>
+<title>ZBox TV</title>
 <style>
 :root{--bg:#0f1115;--card:#181b22;--tx:#e8eaed;--mut:#8b919c;--ac:#4f8cff}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
@@ -16,14 +16,15 @@ input,select,button{background:#222733;color:var(--tx);border:1px solid #2d3340;
 button{cursor:pointer}button.p{background:var(--ac);border-color:var(--ac)}
 #url{flex:1;min-width:180px}
 main{flex:1;display:flex;min-height:0}
-#side{width:340px;display:flex;flex-direction:column;border-right:1px solid #222}
+#side{width:440px;display:flex;flex-direction:column;border-right:1px solid #222}
 #tools{display:flex;gap:6px;padding:8px}#tools input{flex:1;min-width:0}
-#list{flex:1;overflow:auto;padding:0 8px 8px}
-.ch{display:flex;align-items:center;gap:10px;padding:6px;border-radius:8px;cursor:pointer}
-.ch:hover,.ch.on{background:#222a3a}.ch.on{outline:1px solid var(--ac)}
-.ch img,.ph{width:44px;height:44px;object-fit:contain;background:#fff1;border-radius:6px;flex:none}
-.ph{display:grid;place-items:center;color:var(--mut);font-weight:700}
-.ch span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#list{flex:1;overflow:auto;padding:0 8px 8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;align-content:start}
+.ch{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 4px;border-radius:10px;cursor:pointer;background:var(--card);text-align:center}
+.ch:hover{background:#222a3a}.ch.on{outline:2px solid var(--ac)}
+.ch img,.ph{width:56px;height:56px;object-fit:contain;background:#fff1;border-radius:8px;flex:none}
+.ph{display:grid;place-items:center;color:var(--mut);font-weight:700;font-size:20px}
+.ch span{width:100%;font-size:12px;line-height:1.2;max-height:2.4em;overflow:hidden;word-break:break-word}
+.brand{align-self:center;font-weight:800;font-size:18px}.brand span{color:var(--ac)}
 #stage{flex:1;display:flex;flex-direction:column;min-width:0;background:#000}
 video{width:100%;flex:1;min-height:0;background:#000}
 #info{padding:8px 12px;background:var(--card);color:var(--mut);min-height:36px}
@@ -33,9 +34,11 @@ video{width:100%;flex:1;min-height:0;background:#000}
 </head>
 <body>
 <header>
-  <input id="url" type="url" placeholder="URL da lista M3U/M3U8 (http://... ou https://...)">
-  <button class="p" id="go">Carregar URL</button>
+  <div class="brand">ZBox <span>TV</span></div>
+  <input id="url" type="url" placeholder="Adicionar outra lista (URL M3U/M3U8)">
+  <button class="p" id="go">Adicionar URL</button>
   <button id="pick">Abrir arquivo</button>
+  <button id="refresh" title="Atualizar listas">↻</button>
   <input id="file" type="file" accept=".m3u,.m3u8,.txt,audio/x-mpegurl,application/vnd.apple.mpegurl" hidden>
 </header>
 <main>
@@ -47,7 +50,7 @@ video{width:100%;flex:1;min-height:0;background:#000}
     <div id="list"></div>
   </section>
   <section id="stage">
-    <video id="v" controls autoplay playsinline></video>
+    <video id="v" playsinline controls autoplay playsinline></video>
     <div id="info">Carregue uma lista para começar.</div>
   </section>
 </main>
@@ -77,23 +80,56 @@ function parseM3U(text){
   return out;
 }
 
-/* ---------- Carregar lista ---------- */
-function setList(text,src){
-  channels=parseM3U(text);
-  try{localStorage.setItem('m3u_text',text);localStorage.setItem('m3u_src',src||'')}catch(e){}
-  const groups=[...new Set(channels.map(c=>c.group))];
-  $('#grp').innerHTML='<option value="">Todos ('+channels.length+')</option>'+groups.map(g=>`<option>${esc(g)}</option>`).join('');
+/* ---------- Listas padrão (EDITE AQUI) ---------- */
+const DEFAULT_LISTS=[
+  'http://link-da-sua-lista-1.m3u8',
+  'http://link-da-sua-lista-2.m3u8',
+  'http://link-da-sua-lista-3.m3u8'
+];
+let byList=[],extra=[],curUrl='';
+const LS=(k,val)=>{try{if(val===undefined)return JSON.parse(localStorage.getItem(k));localStorage.setItem(k,JSON.stringify(val))}catch(e){return null}};
+
+function merge(){            // junta todas as listas numa só, sem duplicar URLs
+  const seen=new Set(),all=[];
+  for(const c of [...byList.flat(),...extra]){if(!c||seen.has(c.url))continue;seen.add(c.url);all.push(c)}
+  channels=all;
+  const cur=$('#grp').value,groups=[...new Set(all.map(c=>c.group))].sort((a,b)=>a.localeCompare(b,'pt'));
+  $('#grp').innerHTML='<option value="">Todos ('+all.length+')</option>'+groups.map(g=>`<option>${esc(g)}</option>`).join('');
+  $('#grp').value=groups.includes(cur)?cur:'';
   render();
-  info.innerHTML=channels.length?`<b>${channels.length}</b> canais carregados.`:'<span class="err">Nenhum canal encontrado no arquivo.</span>';
 }
-async function loadURL(u){
+async function fetchText(u){
+  const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),30000);
+  try{const r=await fetch(u,{signal:ctl.signal});if(!r.ok)throw new Error('HTTP '+r.status);return await r.text()}
+  finally{clearTimeout(t)}
+}
+let loading=false;
+async function loadDefaults(){   // baixa todas as listas em paralelo, em segundo plano
+  if(loading)return;loading=true;
+  let done=0,fail=0;const n=DEFAULT_LISTS.length;
+  const st=()=>{info.innerHTML=`Atualizando listas… ${done+fail}/${n} · <b>${channels.length}</b> canais`+(fail?` · <span class="err">${fail} falhou</span>`:'')};
+  st();
+  await Promise.all(DEFAULT_LISTS.map(async(u,i)=>{
+    try{byList[i]=parseM3U(await fetchText(u));done++;merge();LS('zb_cache',byList)}
+    catch(e){fail++;console.warn('Falha na lista',u,e)}
+    st();
+  }));
+  loading=false;
+  info.innerHTML=`<b>${channels.length}</b> canais · ${done}/${n} listas atualizadas`+(fail?` · <span class="err">${fail} falharam (URL, rede ou CORS)${channels.length?' — usando o último cache':''}</span>`:'');
+}
+function addExtra(items,label){
+  extra=[...extra,...items];LS('zb_extra',extra);merge();
+  info.innerHTML=`<b>${items.length}</b> canais adicionados de ${esc(label)} · total <b>${channels.length}</b>`;
+}
+$('#go').onclick=async()=>{
+  const u=$('#url').value.trim();if(!u)return;
   info.textContent='Baixando lista…';
-  try{const r=await fetch(u);if(!r.ok)throw new Error('HTTP '+r.status);setList(await r.text(),u)}
-  catch(e){info.innerHTML='<span class="err">Falha ao baixar a lista ('+esc(e.message)+'). Pode ser CORS ou bloqueio http em página https. Tente "Abrir arquivo".</span>'}
-}
-$('#go').onclick=()=>{const u=$('#url').value.trim();if(u){localStorage.setItem('m3u_url',u);loadURL(u)}};
+  try{addExtra(parseM3U(await fetchText(u)),'URL');$('#url').value=''}
+  catch(e){info.innerHTML='<span class="err">Falha ao baixar ('+esc(e.message)+')</span>'}
+};
 $('#pick').onclick=()=>$('#file').click();
-$('#file').onchange=async e=>{const f=e.target.files[0];if(f)setList(await f.text(),f.name)};
+$('#file').onchange=async e=>{const f=e.target.files[0];if(f){addExtra(parseM3U(await f.text()),f.name);e.target.value=''}};
+$('#refresh').onclick=loadDefaults;
 
 /* ---------- Lista de canais ---------- */
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -102,7 +138,7 @@ function render(){
   const frag=document.createDocumentFragment();
   channels.forEach((c,i)=>{
     if(g&&c.group!==g)return; if(q&&!c.name.toLowerCase().includes(q))return;
-    const d=document.createElement('div');d.className='ch'+(i===current?' on':'');d.dataset.i=i;
+    const d=document.createElement('div');d.className='ch'+(c.url===curUrl?' on':'');d.dataset.i=i;
     const img=document.createElement('img');img.loading='lazy';img.alt='';img.referrerPolicy='no-referrer';
     const ph=()=>{const p=document.createElement('div');p.className='ph';p.textContent=c.name[0]||'?';img.replaceWith(p)};
     if(c.logo){img.src=c.logo;img.onerror=ph}else{d.appendChild(img);ph()}
@@ -124,7 +160,7 @@ function stop(){
 function fail(m){info.innerHTML=`<span class="err">${esc(m)}</span>`}
 function play(i){
   const c=channels[i];if(!c)return;
-  current=i;stop();
+  current=i;curUrl=c.url;stop();
   document.querySelectorAll('.ch').forEach(x=>x.classList.toggle('on',+x.dataset.i===i));
   info.innerHTML=`Reproduzindo: <b>${esc(c.name)}</b> · ${esc(c.group)}`;
   const u=c.url,path=u.split('?')[0].toLowerCase();
@@ -148,10 +184,12 @@ function play(i){
 }
 v.onerror=()=>fail('O navegador não conseguiu reproduzir este canal.');
 
-/* ---------- Inicialização ---------- */
-$('#url').value=localStorage.getItem('m3u_url')||'';
-const saved=localStorage.getItem('m3u_text');
-if(saved)setList(saved,localStorage.getItem('m3u_src'));
+/* ---------- Inicialização: carrega cache na hora e atualiza em segundo plano ---------- */
+byList=(LS('zb_cache')||[]).slice(0,DEFAULT_LISTS.length);
+while(byList.length<DEFAULT_LISTS.length)byList.push([]);
+extra=LS('zb_extra')||[];
+merge();
+loadDefaults();
 if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>

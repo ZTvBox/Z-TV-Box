@@ -29,6 +29,7 @@ main{flex:1;display:flex;min-height:0}
 video{width:100%;flex:1;min-height:0;background:#000}
 #info{padding:8px 12px;background:var(--card);color:var(--mut);min-height:36px}
 #info b{color:var(--tx)}.err{color:#ff7b7b}
+video.live::-webkit-media-controls-overlay-play-button{display:none!important}
 @media(max-width:760px){main{flex-direction:column-reverse}#side{width:100%;height:50%;border:0}#stage{height:50%;flex:none}}
 </style>
 </head>
@@ -82,9 +83,9 @@ function parseM3U(text){
 
 /* ---------- Listas padrão (EDITE AQUI) ---------- */
 const DEFAULT_LISTS=[
-  'http://link-da-sua-lista-1.m3u8',
-  'http://link-da-sua-lista-2.m3u8',
-  'http://link-da-sua-lista-3.m3u8'
+  // Coloque aqui URLs REAIS de listas (cada uma é um arquivo M3U com vários canais)
+  // ou um arquivo local opcional dentro do app: './listas/lista.m3u8'
+  './listas/lista.m3u8'
 ];
 let byList=[],extra=[],curUrl='';
 const LS=(k,val)=>{try{if(val===undefined)return JSON.parse(localStorage.getItem(k));localStorage.setItem(k,JSON.stringify(val))}catch(e){return null}};
@@ -98,24 +99,38 @@ function merge(){            // junta todas as listas numa só, sem duplicar URL
   $('#grp').value=groups.includes(cur)?cur:'';
   render();
 }
+const NATIVE=!!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform());
+const UA='VLC/3.0.20 LibVLC/3.0.20';
 async function fetchText(u){
+  if(NATIVE&&/^https?:/i.test(u)&&window.Capacitor.Plugins&&Capacitor.Plugins.CapacitorHttp){
+    // download nativo do Android: sem CORS, segue redirecionamentos, permite User-Agent
+    const r=await Capacitor.Plugins.CapacitorHttp.get({url:u,headers:{'User-Agent':UA,'Accept':'*/*'},responseType:'text',connectTimeout:20000,readTimeout:30000});
+    if(r.status<200||r.status>=300)throw new Error('HTTP '+r.status);
+    return typeof r.data==='string'?r.data:JSON.stringify(r.data);
+  }
   const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),30000);
-  try{const r=await fetch(u,{signal:ctl.signal});if(!r.ok)throw new Error('HTTP '+r.status);return await r.text()}
+  try{const r=await fetch(u,{signal:ctl.signal,redirect:'follow'});if(!r.ok)throw new Error('HTTP '+r.status);return await r.text()}
   finally{clearTimeout(t)}
 }
 let loading=false;
-async function loadDefaults(){   // baixa todas as listas em paralelo, em segundo plano
+async function loadDefaults(){
   if(loading)return;loading=true;
-  let done=0,fail=0;const n=DEFAULT_LISTS.length;
-  const st=()=>{info.innerHTML=`Atualizando listas… ${done+fail}/${n} · <b>${channels.length}</b> canais`+(fail?` · <span class="err">${fail} falhou</span>`:'')};
+  let done=0,fail=0;const errs=[],n=DEFAULT_LISTS.length;
+  const st=()=>{info.innerHTML=`Atualizando listas… ${done+fail}/${n} · <b>${channels.length}</b> canais`};
   st();
   await Promise.all(DEFAULT_LISTS.map(async(u,i)=>{
-    try{byList[i]=parseM3U(await fetchText(u));done++;merge();LS('zb_cache',byList)}
-    catch(e){fail++;console.warn('Falha na lista',u,e)}
+    try{
+      const items=parseM3U(await fetchText(u));
+      if(!items.length)throw new Error('lista vazia ou formato inválido');
+      byList[i]=items;done++;merge();LS('zb_cache',byList)
+    }catch(e){fail++;errs.push(u.replace(/^https?:\/\//,'').slice(0,45)+' → '+(e&&e.message||e))}
     st();
   }));
   loading=false;
-  info.innerHTML=`<b>${channels.length}</b> canais · ${done}/${n} listas atualizadas`+(fail?` · <span class="err">${fail} falharam (URL, rede ou CORS)${channels.length?' — usando o último cache':''}</span>`:'');
+  let html=`<b>${channels.length}</b> canais · ${done}/${n} listas atualizadas`;
+  if(fail)html+=` · <span class="err">${fail} falharam</span><br><small class="err">${errs.map(esc).join('<br>')}</small>`;
+  if(!channels.length)html+='<br>Toque em <b>Abrir arquivo</b> e escolha sua lista: ela fica salva no aparelho.';
+  info.innerHTML=html;
 }
 function addExtra(items,label){
   extra=[...extra,...items];LS('zb_extra',extra);merge();
@@ -158,31 +173,79 @@ function stop(){
   v.removeAttribute('src');v.load();
 }
 function fail(m){info.innerHTML=`<span class="err">${esc(m)}</span>`}
+let curSrc='',modes=[],mi=0,playedOnce=false,busy=false,rcTimer=null,retries=0,okSince=0,lastT=-1,lastMove=0,nowHTML='';
+function pickModes(u){
+  const p=u.split('?')[0].toLowerCase();
+  if(p.endsWith('.ts')||p.endsWith('.flv'))return['mpegts','native'];
+  if(p.endsWith('.m3u8')||p.includes('/hls'))return NATIVE?['native','hls']:['hls','native'];
+  return['native'];
+}
 function play(i){
   const c=channels[i];if(!c)return;
-  current=i;curUrl=c.url;stop();
+  current=i;curUrl=c.url;curSrc=c.url;retries=0;clearTimeout(rcTimer);rcTimer=null;
   document.querySelectorAll('.ch').forEach(x=>x.classList.toggle('on',+x.dataset.i===i));
-  info.innerHTML=`Reproduzindo: <b>${esc(c.name)}</b> · ${esc(c.group)}`;
-  const u=c.url,path=u.split('?')[0].toLowerCase();
-  if(location.protocol==='https:'&&u.startsWith('http:'))
-    return fail('Stream http bloqueado por página https (mixed content). Rode o app em http://localhost ou use o APK.');
-  try{
-    if(path.endsWith('.m3u8')||path.includes('/hls')){
-      if(window.Hls&&Hls.isSupported()){
-        hls=new Hls({lowLatencyMode:false});hls.loadSource(u);hls.attachMedia(v);
-        hls.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal)fail('Erro HLS: '+d.details)});
-      }else v.src=u;
-    }else if(path.endsWith('.ts')||path.endsWith('.flv')){
-      if(window.mpegts&&mpegts.getFeatureList().mseLivePlayback){
-        ts=mpegts.createPlayer({type:path.endsWith('.flv')?'flv':'mpegts',isLive:true,url:u});
-        ts.attachMediaElement(v);ts.load();
-        ts.on(mpegts.Events.ERROR,(t,d)=>fail('Erro de stream: '+d));
-      }else v.src=u;
-    }else v.src=u;
-    v.play().catch(()=>{});
-  }catch(e){fail('Erro: '+e.message)}
+  nowHTML=`Reproduzindo: <b>${esc(c.name)}</b> · ${esc(c.group)}`;info.innerHTML=nowHTML;
+  if(!NATIVE&&location.protocol==='https:'&&c.url.startsWith('http:')){
+    stop();curSrc='';return fail('Stream http bloqueado por página https (mixed content). Use http://localhost ou o APK.');
+  }
+  modes=pickModes(c.url);mi=0;start();
 }
-v.onerror=()=>fail('O navegador não conseguiu reproduzir este canal.');
+function start(){
+  busy=true;stop();playedOnce=false;lastT=-1;lastMove=Date.now();
+  v.classList.add('live');
+  const u=curSrc,m=modes[mi],path=u.split('?')[0].toLowerCase();
+  try{
+    if(m==='mpegts'){
+      if(!(window.mpegts&&mpegts.getFeatureList().mseLivePlayback)){busy=false;return nextMode('mpegts sem suporte')}
+      ts=mpegts.createPlayer(
+        {type:path.endsWith('.flv')?'flv':'mpegts',isLive:true,cors:true,url:u},
+        {enableWorker:true,enableStashBuffer:true,stashInitialSize:512*1024,   // reserva de 512 KB (em bytes)
+         lazyLoad:false,                      // não pausa o download (servidor derrubaria a conexão)
+         autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:30,autoCleanupMinBackwardDuration:15,
+         liveBufferLatencyChasing:false});    // sem "pular" para o ao vivo: prioriza estabilidade
+      ts.attachMediaElement(v);ts.load();
+      ts.on(mpegts.Events.ERROR,(t,d)=>nextMode('erro '+d));
+      ts.on(mpegts.Events.LOADING_COMPLETE,()=>sched('fim do fluxo'));
+      v.play().catch(()=>{});
+    }else if(m==='hls'){
+      if(!(window.Hls&&Hls.isSupported())){busy=false;return nextMode('hls sem suporte')}
+      hls=new Hls({lowLatencyMode:false});hls.loadSource(u);hls.attachMedia(v);
+      hls.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal)nextMode('HLS '+d.details)});
+      v.play().catch(()=>{});
+    }else{v.src=u;v.play().catch(()=>{})}
+  }catch(e){busy=false;return nextMode(e.message)}
+  busy=false;
+}
+function nextMode(why){          // falhou: tenta outro motor se ainda não tocou; senão reconecta
+  if(!curSrc)return;
+  if(!playedOnce&&mi+1<modes.length){mi++;start();return}
+  sched(why);
+}
+function sched(why){             // reconecta em 1 s, a menos que o vídeo volte a andar
+  if(!curSrc||rcTimer)return;
+  const t0=v.currentTime;
+  rcTimer=setTimeout(()=>{
+    rcTimer=null;if(!curSrc)return;
+    if(!v.paused&&!v.ended&&v.currentTime>t0+0.2)return;
+    reconnect(why);
+  },1000);
+}
+function reconnect(why){
+  if(++retries>12){fail('Sem sinal estável neste canal. Toque nele de novo ou escolha outro.');return}
+  info.innerHTML=`Reconectando… (${retries}) · <small>${esc(why)}</small>`;
+  start();
+}
+['stalled','ended'].forEach(ev=>v.addEventListener(ev,()=>{if(curSrc)sched(ev)}));
+v.addEventListener('playing',()=>{playedOnce=true;okSince=lastMove=Date.now();v.classList.add('live');info.innerHTML=nowHTML});
+v.addEventListener('pause',()=>{if(!busy&&!v.ended)v.classList.remove('live')});
+v.onerror=()=>{if(curSrc)nextMode('erro de vídeo')};
+setInterval(()=>{                // vigia: vídeo "congelado" sem evento nenhum
+  if(!curSrc||busy)return;
+  const now=Date.now();
+  if(!v.paused&&v.currentTime!==lastT){lastT=v.currentTime;lastMove=now}
+  else if(!v.paused&&now-lastMove>7000)sched('congelado');
+  if(playedOnce&&now-okSince>20000&&now-lastMove<3000)retries=0;
+},2000);
 
 /* ---------- Inicialização: carrega cache na hora e atualiza em segundo plano ---------- */
 byList=(LS('zb_cache')||[]).slice(0,DEFAULT_LISTS.length);
